@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>礼物与炸弹 · 极简接物</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: #1f324b;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Segoe UI', Roboto, system-ui, sans-serif;
+            padding: 8px;
+        }
+        .game-box {
+            background: #2e4262;
+            border-radius: 40px;
+            padding: 20px 16px 25px;
+            box-shadow: 0 20px 30px #0f1a2b;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            max-width: 400px;
+            height: auto;
+            aspect-ratio: 400 / 600;
+            border-radius: 28px;
+            background: #1f2e47;
+            box-shadow: inset 0 -5px 10px #0b1420, 0 12px 20px #00000070;
+            touch-action: none;
+            cursor: none;
+            margin: 0 auto;
+        }
+        .panel {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 8px 5px;
+            color: #f0e9d0;
+        }
+        .score, .best {
+            background: #253a55;
+            padding: 6px 18px;
+            border-radius: 40px;
+            font-weight: 700;
+            font-size: 1.3rem;
+            border: 1px solid #ffffff30;
+            box-shadow: inset 0 2px 5px #00000040;
+            backdrop-filter: blur(2px);
+        }
+        .score span, .best span {
+            color: #ffde9e;
+            font-size: 1.8rem;
+            margin-right: 6px;
+        }
+        .btn {
+            background: #ffc876;
+            border: none;
+            font-size: 1.5rem;
+            font-weight: bold;
+            padding: 12px 30px;
+            border-radius: 40px;
+            width: fit-content;
+            margin: 10px auto 0;
+            display: block;
+            box-shadow: 0 8px 0 #b27d3a, 0 8px 18px black;
+            transition: 0.05s linear;
+            cursor: pointer;
+            color: #232e42;
+            border: 2px solid #ffecb3;
+        }
+        .btn:active {
+            transform: translateY(6px);
+            box-shadow: 0 2px 0 #b27d3a, 0 8px 18px black;
+        }
+        .hint {
+            text-align: center;
+            color: #b3ceff;
+            font-size: 0.9rem;
+            margin-top: 12px;
+        }
+    </style>
+</head>
+<body>
+<div class="game-box">
+    <!-- 分数和最高分 -->
+    <div class="panel">
+        <div class="score"><span>⭐</span><span id="scoreValue">5</span></div>
+        <div class="best"><span>🏆</span><span id="bestValue">0</span></div>
+    </div>
+
+    <!-- 画布 400x600 -->
+    <canvas id="gameCanvas" width="400" height="600"></canvas>
+
+    <!-- 重启按钮 -->
+    <button class="btn" id="restartBtn">🔄 再来一局</button>
+    <div class="hint">✨ 接星星 +2 · 漏星星 -1 · 炸弹 -5 ✨</div>
+</div>
+
+<script>
+    (function() {
+        // ----- 固定尺寸 -----
+        const W = 400, H = 600;
+
+        // ----- 获取元素 -----
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreSpan = document.getElementById('scoreValue');
+        const bestSpan = document.getElementById('bestValue');
+        const restartBtn = document.getElementById('restartBtn');
+
+        // ----- 游戏状态 -----
+        let items = [];                 // 下落物: {x, y, type, speed}
+        let score = 5;                  // 起始分数 (允许失误几次)
+        let best = 0;                   // 最高分 (仅记录)
+        let gameActive = true;           // true: 更新逻辑 / false: 结束定格
+        let platformX = (W - 80) / 2;    // 托盘x坐标
+
+        // 常量
+        const PLATFORM_W = 80;
+        const PLATFORM_H = 12;
+        const PLATFORM_Y = H - 45;       // 托盘垂直位置
+        const RADIUS = 9;                 // 物品半径
+
+        // 读取本地最高分 (可选, 不强制)
+        try {
+            const saved = localStorage.getItem('catchBest');
+            if (saved) best = parseInt(saved) || 0;
+            bestSpan.textContent = best;
+        } catch (e) { /* 忽略 */ }
+
+        // ----- 辅助更新显示 -----
+        function updateUI() {
+            scoreSpan.textContent = score;
+            bestSpan.textContent = best;
+            // 尝试保存最高分
+            if (score > best) {
+                best = score;
+                bestSpan.textContent = best;
+                try { localStorage.setItem('catchBest', best); } catch (e) {}
+            }
+        }
+
+        // ----- 重置游戏 -----
+        function resetGame() {
+            items = [];
+            score = 5;
+            gameActive = true;
+            platformX = (W - PLATFORM_W) / 2;
+            updateUI();
+            // 无需重启动画 (动画一直在跑)
+        }
+
+        // ----- 鼠标/触摸移动托盘 -----
+        function handleMove(e) {
+            if (!gameActive) return;     // 结束也可以移动，但无所谓
+            e.preventDefault();          // 阻止滚动
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;   // canvas物理像素比
+            let clientX;
+            if (e.touches) {
+                clientX = e.touches[0].clientX;
+            } else {
+                clientX = e.clientX;
+            }
+            // 计算相对坐标
+            let canvasX = (clientX - rect.left) * scaleX;
+            // 边界限制
+            canvasX = Math.max(0, Math.min(canvasX, W - PLATFORM_W));
+            platformX = canvasX;
+        }
+
+        // 绑定事件
+        canvas.addEventListener('mousemove', handleMove);
+        canvas.addEventListener('touchmove', handleMove, { passive: false });
+        canvas.addEventListener('touchstart', handleMove, { passive: false }); // 手指落下时也更新位置
+
+        // 防止触摸上下文菜单/缩放
+        canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+        // ----- 重启按钮 -----
+        restartBtn.addEventListener('click', resetGame);
+        restartBtn.addEventListener('touchstart', resetGame);
+
+        // ----- 生成新物品 (星星/炸弹) -----
+        function spawnItem() {
+            // 10% 炸弹, 90% 星星 (让游戏有挑战但不至于太容易炸)
+            const type = Math.random() < 0.1 ? 'bomb' : 'star';
+            const x = 15 + Math.random() * (W - 30);  // 避免太靠边
+            const speed = 2.5 + Math.random() * 3.5;   // 2.5~6
+            items.push({
+                x: x,
+                y: 10,                // 从顶稍微下来
+                type: type,
+                speed: speed
+            });
+        }
+
+        // ----- 更新游戏逻辑 (仅在 gameActive == true 时执行) -----
+        function updateGame() {
+            if (!gameActive) return;
+
+            // 1. 随机生成新物品 (每帧~2.5%概率)
+            if (Math.random() < 0.025) {
+                spawnItem();
+            }
+
+            // 2. 所有物品下落
+            for (let it of items) {
+                it.y += it.speed;
+            }
+
+            // 3. 倒序遍历处理碰撞 & 越界 (从后往前)
+            for (let i = items.length - 1; i >= 0; i--) {
+                const it = items[i];
+                let removed = false;
+
+                // ---- 碰撞检测 (托盘矩形 vs 圆) ----
+                const cx = it.x, cy = it.y, r = RADIUS;
+                const rectX = platformX, rectY = PLATFORM_Y, rectW = PLATFORM_W, rectH = PLATFORM_H;
+
+                // 快速矩形最近距离判断
+                const closestX = Math.max(rectX, Math.min(cx, rectX + rectW));
+                const closestY = Math.max(rectY, Math.min(cy, rectY + rectH));
+                const dx = cx - closestX;
+                const dy = cy - closestY;
+                const collided = (dx * dx + dy * dy) < r * r;
+
+                if (collided) {
+                    // 根据类型处理分数
+                    if (it.type === 'star') {
+                        score += 2;         // 接住星星+2
+                    } else { // bomb
+                        score -= 5;         // 接住炸弹-5
+                    }
+                    items.splice(i, 1);
+                    removed = true;
+                    updateUI();
+
+                    // 检查游戏是否结束 (分数小于0)
+                    if (score < 0) {
+                        gameActive = false;
+                        return;            // 立即停止更新
+                    }
+                    continue; // 已移除，跳过越界检查
+                }
+
+                // ---- 越界检查 (超出底部) ----
+                if (it.y - r > H) {
+                    if (it.type === 'star') {
+                        score -= 1;         // 星星落地-1
+                    } else { // bomb
+                        score -= 5;         // 炸弹落地-5
+                    }
+                    items.splice(i, 1);
+                    updateUI();
+
+                    if (score < 0) {
+                        gameActive = false;
+                        return;
+                    }
+                }
+            }
+        }
+
+        // ----- 绘制画面 (无论active都绘制) -----
+        function drawScene() {
+            ctx.clearRect(0, 0, W, H);
+
+            // ---- 背景星光 ----
+            ctx.fillStyle = '#ffffff20';
+            ctx.beginPath();
+            ctx.arc(70, 150, 3, 0, 2*Math.PI);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(300, 280, 4, 0, 2*Math.PI);
+            ctx.fill();
+
+            // ---- 画所有下落物品 ----
+            for (let it of items) {
+                // 星星: 金色;  炸弹: 暗红+黑
+                if (it.type === 'star') {
+                    // 星星光晕
+                    ctx.shadowColor = '#ffd966';
+                    ctx.shadowBlur = 18;
+                    ctx.beginPath();
+                    ctx.arc(it.x, it.y, RADIUS, 0, 2*Math.PI);
+                    ctx.fillStyle = '#ffbf00';
+                    ctx.fill();
+                    // 高光
+                    ctx.shadowBlur = 8;
+                    ctx.beginPath();
+                    ctx.arc(it.x-2, it.y-2, 4, 0, 2*Math.PI);
+                    ctx.fillStyle = '#fff1b8';
+                    ctx.fill();
+                } else { // bomb
+                    ctx.shadowColor = '#aa2222';
+                    ctx.shadowBlur = 20;
+                    ctx.beginPath();
+                    ctx.arc(it.x, it.y, RADIUS, 0, 2*Math.PI);
+                    ctx.fillStyle = '#3a1f1f';
+                    ctx.fill();
+                    // 红色引信
+                    ctx.shadowBlur = 10;
+                    ctx.beginPath();
+                    ctx.arc(it.x-2, it.y-3, 3, 0, 2*Math.PI);
+                    ctx.fillStyle = '#d93f3f';
+                    ctx.fill();
+                    // 黑色核心
+                    ctx.shadowBlur = 5;
+                    ctx.beginPath();
+                    ctx.arc(it.x+1, it.y+1, 3, 0, 2*Math.PI);
+                    ctx.fillStyle = '#1a0c0c';
+                    ctx.fill();
+                }
+            }
+
+            // 关闭阴影 (画托盘前恢复)
+            ctx.shadowBlur = 0;
+            ctx.shadowColor = 'transparent';
+
+            // ---- 托盘 (带有内嵌光效) ----
+            ctx.shadowColor = '#00000070';
+            ctx.shadowBlur = 10;
+            ctx.shadowOffsetY = 4;
+            ctx.fillStyle = '#7f9fd0';
+            ctx.beginPath();
+            ctx.roundRect(platformX, PLATFORM_Y, PLATFORM_W, PLATFORM_H, 8);
+            ctx.fill();
+
+            ctx.shadowOffsetY = 0;
+            ctx.shadowBlur = 14;
+            ctx.shadowColor = '#bfd6ff';
+            ctx.fillStyle = '#d6e5ff';
+            ctx.beginPath();
+            ctx.roundRect(platformX+2, PLATFORM_Y-2, PLATFORM_W-4, PLATFORM_H-2, 6);
+            ctx.fill();
+
+            // 边缘高光
+            ctx.shadowBlur = 8;
+            ctx.shadowColor = '#ffffff';
+            ctx.strokeStyle = '#ffffff60';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.roundRect(platformX+1, PLATFORM_Y-1, PLATFORM_W-2, PLATFORM_H-2, 6);
+            ctx.stroke();
+
+            ctx.shadowOffsetY = 0;
+            ctx.shadowBlur = 0;
+
+            // ---- 游戏结束蒙层 ----
+            if (!gameActive) {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.font = 'bold 34px "Segoe UI", Roboto';
+                ctx.fillStyle = '#ffcd94';
+                ctx.shadowColor = '#ff9f4b';
+                ctx.shadowBlur = 18;
+                ctx.textAlign = 'center';
+                ctx.fillText('💥', 200, 260);
+                ctx.font = 'bold 30px sans-serif';
+                ctx.fillText('GAME OVER', 200, 340);
+                ctx.font = 'bold 26px sans-serif';
+                ctx.fillStyle = '#ffe9bb';
+                ctx.fillText('得分: ' + score, 200, 420);
+                ctx.shadowBlur = 0;
+                ctx.textAlign = 'left';
+            }
+
+            // 画一个小分数在右上 (装饰)
+            ctx.font = 'bold 19px monospace';
+            ctx.fillStyle = '#ffffff50';
+            ctx.fillText('⚡'+Math.max(0,score), 310, 55);
+        }
+
+        // 补一个 roundRect 方法
+        CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+            this.moveTo(x + r, y);
+            this.lineTo(x + w - r, y);
+            this.quadraticCurveTo(x + w, y, x + w, y + r);
+            this.lineTo(x + w, y + h - r);
+            this.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+            this.lineTo(x + r, y + h);
+            this.quadraticCurveTo(x, y + h, x, y + h - r);
+            this.lineTo(x, y + r);
+            this.quadraticCurveTo(x, y, x + r, y);
+            return this;
+        };
+
+        // ----- 动画循环 -----
+        function gameLoop() {
+            if (gameActive) {
+                updateGame();
+            }
+            drawScene();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // 启动循环
+        gameLoop();
+
+        // 初始更新UI
+        updateUI();
+
+        // 防止页面滚动 (针对触摸整体)
+        window.addEventListener('touchmove', (e) => {
+            if (e.target === canvas) e.preventDefault();
+        }, { passive: false });
+    })();
+</script>
+</body>
+</html>
